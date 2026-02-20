@@ -1,5 +1,5 @@
 /** Chrome 63+, Safari 11.1+ */
-import {VideoRTC} from './video-rtc.js?v=1.9.12';
+import {VideoRTC} from './video-rtc.js?v=1.9.9';
 import {DigitalPTZ} from './digital-ptz.js?v=3.3.0';
 
 class WebRTCCamera extends VideoRTC {
@@ -9,6 +9,17 @@ class WebRTCCamera extends VideoRTC {
      */
     setConfig(config) {
         if (!config.url && !config.entity && !config.streams) throw new Error('Missing `url` or `entity` or `streams`');
+
+        
+        // parse controllers
+        this._controllers = {};
+            if (Array.isArray(config.controllers)) {
+                for (const entry of config.controllers) {
+                    const [cmd, entity] = Object.entries(entry)[0];
+                    this._controllers[cmd] = entity;
+                }
+        }
+
 
         if (config.background) this.background = config.background;
 
@@ -43,6 +54,11 @@ class WebRTCCamera extends VideoRTC {
          *
          *     mse: boolean,
          *     webrtc: boolean,
+         * 
+         *     controllers:{
+         *         cam: string,
+         *         mic: string,
+         *     },
          *
          *     digital_ptz:{
          *         mouse_drag_pan: boolean,
@@ -76,6 +92,7 @@ class WebRTCCamera extends VideoRTC {
 
     set hass(hass) {
         this._hass = hass;
+        this._processControllers();
         this.onhass.forEach(fn => fn());
         // if card in vertical stack - `hass` property assign after `onconnect`
         // this.onconnect();
@@ -471,7 +488,6 @@ class WebRTCCamera extends VideoRTC {
                     right: 5px;
                     bottom: 5px;
                     display: flex;
-                    align-items: center;
                 }
                 .space {
                     width: 100%;
@@ -629,13 +645,9 @@ class WebRTCCamera extends VideoRTC {
         });
 
         this.renderTemplate('shortcuts', () => {
-            const innerHTML = this.config.shortcuts.map((value, index) => `
+            shortcuts.innerHTML = this.config.shortcuts.map((value, index) => `
                 <ha-icon data-index="${index}" icon="${value.icon}" title="${value.name}"></ha-icon>
             `).join('');
-
-            if (shortcuts.innerHTML !== innerHTML) {
-                shortcuts.innerHTML = innerHTML;
-            }
         });
     }
 
@@ -680,6 +692,70 @@ class WebRTCCamera extends VideoRTC {
             (this.video.audioTracks && this.video.audioTracks.length)
         );
     }
+
+    
+    _processControllers() {
+        if (!this._controllers || !this._hass) return;
+        
+        const audioEntity = this._controllers["audio"];
+        if (audioEntity) {
+            const st = this._hass.states[audioEntity];
+            if (st) this._applyAudioController(st.state);
+        }
+
+        const micEntity = this._controllers["mic"];
+        if (micEntity) {
+            const st = this._hass.states[micEntity];
+            if (st) this._applyMicController(st.state);
+        }
+    }
+
+    
+    _applyAudioController(state) {
+        const shouldUnmute = state === "on" || state === true;
+        if (shouldUnmute) this.setMuted(false);
+        else this.setMuted(true);
+    }
+    get _video() {
+        const root = this.shadowRoot || this;
+        return root.querySelector("video");
+    }
+
+    setMuted(m) {
+        const v = this._video;
+        if (!v) return;
+        v.muted = !!m;
+        if (m) v.volume = 0;
+        else if (v.volume === 0) v.volume = 1;
+    }
+
+    _applyMicController(state) {
+        const isOn = state === "on" || state === true;
+
+        const stream = this._localStream;
+        if (!stream) return;
+
+        const audioTracks = stream.getAudioTracks();
+        if (!audioTracks.length) return;
+
+        for (const track of audioTracks) {
+            track.enabled = isOn;
+        }
+    }
+
+    get _localStream() {
+        if (this._pc && this._pc.getSenders) {
+            const senders = this._pc.getSenders();
+            for (const s of senders) {
+                if (s.track && s.track.kind === "audio") {
+                    return new MediaStream([s.track]);
+                }
+            }
+        }
+        return null;
+    }
+
+
 }
 
 customElements.define('webrtc-camera', WebRTCCamera);
@@ -693,4 +769,3 @@ const card = {
 // Apple iOS 12 doesn't support `||=`
 if (window.customCards) window.customCards.push(card);
 else window.customCards = [card];
-
